@@ -1181,6 +1181,8 @@ em {
 .topbar-avatar {
   width: 30px;
   height: 30px;
+  padding: 0;
+  cursor: pointer;
 }
 
 .mobile-header-brand,
@@ -2749,6 +2751,87 @@ em {
   animation: modal-in 190ms ease;
 }
 
+.people-modal {
+  width: min(100%, 440px);
+  max-height: min(88vh, 720px);
+  overflow: auto;
+  border: 1px solid #f3efeb;
+  border-radius: 19px;
+  background: #fffefa;
+  box-shadow: 0 24px 85px rgb(49 39 51 / 18%);
+  animation: modal-in 190ms ease;
+}
+
+.people-modal-header {
+  position: sticky;
+  top: 0;
+}
+
+.people-modal-header > div > p:last-child {
+  margin: 5px 0 0;
+  color: #918a93;
+  font-size: 11px;
+}
+
+.people-modal-content {
+  padding: 16px 20px max(20px, env(safe-area-inset-bottom));
+}
+
+.people-modal-content > .inline-alert {
+  margin-bottom: 12px;
+}
+
+.people-list {
+  border: 1px solid #f0ede9;
+  border-radius: 14px;
+  padding: 1px 13px 12px;
+  background: #fff;
+}
+
+.people-list .nav-caption {
+  margin: 15px 5px 14px;
+}
+
+.people-list .invite-partner {
+  min-height: 44px;
+  font-size: 12px;
+}
+
+.people-list .invite-plus {
+  width: 36px;
+  height: 36px;
+}
+
+.people-list .invite-code-box > small {
+  font-size: 10px;
+}
+
+.people-list .invite-code-box code {
+  font-size: 13px;
+}
+
+.people-list .invite-code-box button {
+  width: 40px;
+  height: 40px;
+}
+
+.people-signout {
+  display: flex;
+  width: 100%;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  border: 1px solid #f0ede9;
+  border-radius: 12px;
+  color: #786b7e;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 @keyframes modal-in {
   from {
     transform: translateY(8px) scale(0.99);
@@ -3108,10 +3191,39 @@ em {
     display: inline-flex;
     align-items: center;
     gap: 7px;
+    border: 0;
+    padding: 0;
     color: #514c55;
+    background: transparent;
+    font-family: inherit;
     font-size: 13px;
     font-weight: 800;
     letter-spacing: -0.04em;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-brand-copy {
+    display: grid;
+    max-width: 100px;
+    gap: 2px;
+    overflow: hidden;
+  }
+
+  .mobile-brand-copy strong {
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .mobile-brand-copy small {
+    overflow: hidden;
+    color: #96909a;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .mobile-header-brand .brand-mark {

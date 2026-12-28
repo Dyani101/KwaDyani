@@ -61,6 +61,7 @@ const displayName = ref("");
 const householdDraft = ref("");
 const invitationDraft = ref("");
 const inviteCode = ref("");
+const showPeoplePanel = ref(false);
 const createInviteBusy = ref(false);
 const authBusy = ref(false);
 const actionBusy = ref(false);
@@ -279,6 +280,17 @@ async function signOut() {
     const result = await client.auth.signOut();
     if (result.error) throw result.error;
   });
+}
+
+async function signOutFromPeoplePanel() {
+  showPeoplePanel.value = false;
+  await signOut();
+}
+
+function goHome() {
+  page.value = "home";
+  showPeoplePanel.value = false;
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 async function createHousehold() {
@@ -791,7 +803,12 @@ onUnmounted(() => {
 
   <div v-else class="app-layout">
     <aside class="sidebar">
-      <a class="brand sidebar-brand" href="/" aria-label="KwaDyani home">
+      <a
+        class="brand sidebar-brand"
+        href="/"
+        aria-label="KwaDyani home"
+        @click.prevent="goHome"
+      >
         <span class="brand-mark"><House :size="20" /></span>
         <span>KwaDyani<small>Our Home, In Sync.</small></span>
       </a>
@@ -893,10 +910,18 @@ onUnmounted(() => {
 
     <section class="main-panel">
       <header class="topbar">
-        <div class="mobile-header-brand">
+        <button
+          class="mobile-header-brand"
+          type="button"
+          aria-label="Go to home dashboard"
+          @click="goHome"
+        >
           <span class="brand-mark"><House :size="18" /></span
-          ><span>KwaDyani</span>
-        </div>
+          ><span class="mobile-brand-copy"
+            ><strong>KwaDyani</strong
+            ><small>{{ home.householdName.value }}</small></span
+          >
+        </button>
         <div class="breadcrumb">
           <span>{{ home.householdName.value }}</span><span
             class="breadcrumb-slash"
@@ -918,9 +943,16 @@ onUnmounted(() => {
             <Bell :size="19" />
             <span v-if="home.unreadCount.value" class="red-dot"></span>
           </button>
-          <span class="avatar avatar-you topbar-avatar">{{
-            firstName.slice(0, 1).toUpperCase()
-          }}</span>
+          <button
+            class="avatar avatar-you topbar-avatar"
+            type="button"
+            aria-label="Open Your People"
+            :aria-expanded="showPeoplePanel"
+            aria-controls="people-panel"
+            @click="showPeoplePanel = !showPeoplePanel"
+          >
+            {{ firstName.slice(0, 1).toUpperCase() }}
+          </button>
         </div>
       </header>
 
@@ -1947,6 +1979,123 @@ onUnmounted(() => {
         </button>
       </nav>
     </section>
+
+    <div
+      v-if="showPeoplePanel"
+      class="modal-backdrop people-backdrop"
+      @click.self="showPeoplePanel = false"
+      @keydown.esc="showPeoplePanel = false"
+    >
+      <section
+        id="people-panel"
+        class="people-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="people-panel-title"
+      >
+        <header class="modal-header people-modal-header">
+          <div>
+            <p class="eyebrow">Your shared home</p>
+            <h2 id="people-panel-title">Your People</h2>
+            <p>{{ home.householdName.value }}</p>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            aria-label="Close Your People"
+            @click="showPeoplePanel = false"
+          >
+            <X :size="20" />
+          </button>
+        </header>
+        <div class="people-modal-content">
+          <div
+            v-if="errorMessage || home.error.value"
+            class="inline-alert error-alert"
+            role="alert"
+          >
+            <AlertCircle :size="16" />{{ errorMessage || home.error.value
+            }}<button
+              type="button"
+              aria-label="Dismiss"
+              @click="
+                errorMessage = '';
+                home.error.value = '';
+              "
+            >
+              <X :size="15" />
+            </button>
+          </div>
+          <div
+            v-else-if="successMessage"
+            class="inline-alert success-alert"
+            role="status"
+          >
+            <Check :size="16" />{{ successMessage
+            }}<button
+              type="button"
+              aria-label="Dismiss"
+              @click="successMessage = ''"
+            >
+              <X :size="15" />
+            </button>
+          </div>
+          <div class="people-list">
+            <p class="nav-caption">Your People</p>
+            <div class="partner-row">
+              <span class="avatar avatar-you">{{
+                firstName.slice(0, 1).toUpperCase()
+              }}</span>
+              <span
+                ><strong>{{ firstName }} <small>You</small></strong
+                ><small>At home</small></span
+              >
+              <span class="online-indicator"></span>
+            </div>
+            <div v-if="home.partner.value" class="partner-row">
+              <span class="avatar avatar-partner">{{
+                home.partner.value.display_name.slice(0, 1).toUpperCase()
+              }}</span>
+              <span
+                ><strong>{{ home.partner.value.display_name }}</strong
+                ><small>Your partner</small></span
+              >
+              <span class="online-indicator"></span>
+            </div>
+            <button
+              v-else
+              class="invite-partner"
+              type="button"
+              :disabled="createInviteBusy"
+              @click="createInvitation"
+            >
+              <span class="invite-plus"><Plus :size="14" /></span>
+              {{ createInviteBusy ? "Making a code..." : "Invite your person" }}
+            </button>
+            <div v-if="inviteCode" class="invite-code-box">
+              <small>Share this private code · valid 7 days</small>
+              <div>
+                <code>{{ inviteCode }}</code>
+                <button
+                  type="button"
+                  aria-label="Copy invitation"
+                  @click="copyInvite"
+                >
+                  <Copy :size="14" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <button
+            class="people-signout"
+            type="button"
+            @click="signOutFromPeoplePanel"
+          >
+            <LogOut :size="17" /> Sign out
+          </button>
+        </div>
+      </section>
+    </div>
 
     <div
       v-if="showTaskEditor"
