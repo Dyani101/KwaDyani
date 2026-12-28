@@ -1,7 +1,7 @@
 # KwaDyani
 
 **Our Home, In Sync.** A private household space for two partners to coordinate
-tasks, shopping and the small details that make a home feel like yours.
+household responsibilities, shopping, errands and projects.
 
 Built with Vue 3, TypeScript, Vite, Tailwind CSS, Supabase and Vite PWA. Supabase
 is the source of truth for household data; the browser never stores shared tasks
@@ -10,8 +10,8 @@ or shopping data in `localStorage`.
 ## What’s here
 
 - Email/password sign-up and sign-in with local confirmation-link redirects and
-  resend support, one household per account, and secure seven-day partner
-  invitation codes.
+  resend support, password reset by email, one household per account, and
+  secure seven-day partner invitation codes.
 - Household creation seeds the eight shared categories, the six requested
   unassigned tasks, a monthly recurring groceries task and an empty grocery
   list exactly once.
@@ -19,8 +19,10 @@ or shopping data in `localStorage`.
   reminders, recurrence, tags, comments, task completion history and deletion.
 - Monthly grocery and general shopping lists with quantities, prices, assignment
   and a persistent purchased-items history.
-- Household activity, in-app notifications, unread indicators and Realtime
-  updates between partners.
+- A unified Activity timeline for household actions and personal updates,
+  including unread indicators and mark-read controls.
+- Dashboard task shortcuts, month selector, and dated record of tasks completed
+  and added during the selected month.
 - Installable app shell with an update prompt. Offline mode is deliberately
   read-only: the last view stays in memory, while writes are disabled until
   Supabase is reachable. Shared records are not cached or replayed from stale

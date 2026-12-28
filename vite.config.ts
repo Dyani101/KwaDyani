@@ -13,8 +13,7 @@ export default defineConfig({
       manifest: {
         name: "KwaDyani — Our Home, In Sync",
         short_name: "KwaDyani",
-        description:
-          "A little more in sync. Shared household tasks and shopping, just for two.",
+        description: "Household tasks and shopping, shared between two.",
         theme_color: "#fbf9f6",
         background_color: "#fbf9f6",
         display: "standalone",
@@ -28,10 +27,10 @@ export default defineConfig({
             purpose: "any",
           },
           {
-            src: "/icons/kwadyani.svg",
-            sizes: "any",
-            type: "image/svg+xml",
-            purpose: "maskable",
+            src: "/icons/apple-touch-icon.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "any maskable",
           },
         ],
       },

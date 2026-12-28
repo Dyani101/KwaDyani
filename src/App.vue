@@ -10,6 +10,8 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   CircleCheck,
   Clock,
@@ -37,7 +39,12 @@ import {
   X,
 } from "@lucide/vue";
 import { useRegisterSW } from "virtual:pwa-register/vue";
-import { getDashboardTaskStats } from "./domain/dashboard";
+import {
+  getDashboardTaskStats,
+  getDashboardPriorityTasks,
+  getMonthlyTaskSummary,
+} from "./domain/dashboard";
+import { getHouseholdFeed, type HouseholdFeedEntry } from "./domain/activity";
 import type {
   Recurrence,
   ShoppingItem,
@@ -48,15 +55,22 @@ import type {
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { useHousehold } from "./composables/useHousehold";
 
-type Page = "home" | "tasks" | "shopping" | "activity" | "notifications";
+type Page = "home" | "tasks" | "shopping" | "activity";
 type TaskView = "board" | "list";
+type AuthMode = "login" | "signup" | "forgot" | "recovery";
 
 const home = useHousehold();
 const page = ref<Page>("home");
 const taskView = ref<TaskView>("board");
-const authMode = ref<"login" | "signup">("login");
+const authMode = ref<AuthMode>(
+  new URLSearchParams(window.location.hash.slice(1)).get("type") === "recovery"
+    ? "recovery"
+    : "login",
+);
 const email = ref("");
 const password = ref("");
+const newPassword = ref("");
+const confirmPassword = ref("");
 const displayName = ref("");
 const householdDraft = ref("");
 const invitationDraft = ref("");
@@ -100,7 +114,6 @@ const navItems = [
   { id: "tasks" as const, label: "Tasks", icon: CheckCheck },
   { id: "shopping" as const, label: "Shopping", icon: ShoppingBasket },
   { id: "activity" as const, label: "Activity", icon: Activity },
-  { id: "notifications" as const, label: "Updates", icon: Bell },
 ];
 
 const pageTitle = computed(
@@ -117,9 +130,30 @@ const todayLabel = new Intl.DateTimeFormat("en-ZA", {
   day: "numeric",
   month: "long",
 }).format(new Date());
+const selectedMonth = ref(
+  new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+);
+const selectedMonthLabel = computed(() =>
+  new Intl.DateTimeFormat("en-ZA", { month: "long", year: "numeric" }).format(
+    selectedMonth.value,
+  ),
+);
+const isCurrentMonth = computed(() => {
+  const now = new Date();
+  return (
+    selectedMonth.value.getFullYear() === now.getFullYear() &&
+    selectedMonth.value.getMonth() === now.getMonth()
+  );
+});
+const monthlySummary = computed(() =>
+  getMonthlyTaskSummary(home.tasks.value, selectedMonth.value),
+);
 const taskStats = computed(() => getDashboardTaskStats(home.tasks.value));
 const activeTasks = computed(() =>
   home.tasks.value.filter((task) => task.status !== "done"),
+);
+const dashboardTasks = computed(() =>
+  getDashboardPriorityTasks(home.tasks.value),
 );
 const completeCount = computed(
   () => home.tasks.value.filter((task) => task.status === "done").length,
@@ -177,7 +211,10 @@ const groceryEstimate = computed(() =>
     0,
   ),
 );
-const activityFeed = computed(() => home.activity.value.slice(0, 12));
+const householdFeed = computed(() =>
+  getHouseholdFeed(home.activity.value, home.notifications.value),
+);
+const activityFeed = computed(() => householdFeed.value.slice(0, 12));
 
 let authSubscription: { unsubscribe: () => void } | null = null;
 let onlineHandler: (() => void) | null = null;
@@ -218,7 +255,28 @@ async function submitAuth() {
   errorMessage.value = "";
   successMessage.value = "";
   try {
-    if (authMode.value === "signup") {
+    if (authMode.value === "recovery") {
+      if (newPassword.value !== confirmPassword.value) {
+        throw new Error("The passwords do not match.");
+      }
+      const result = await supabase.auth.updateUser({
+        password: newPassword.value,
+      });
+      if (result.error) throw result.error;
+      authMode.value = "login";
+      password.value = "";
+      newPassword.value = "";
+      confirmPassword.value = "";
+      successMessage.value = "Your password has been updated.";
+    } else if (authMode.value === "forgot") {
+      const result = await supabase.auth.resetPasswordForEmail(
+        email.value.trim(),
+        { redirectTo: window.location.origin },
+      );
+      if (result.error) throw result.error;
+      successMessage.value =
+        "If an account exists for that email, a password reset link is on its way.";
+    } else if (authMode.value === "signup") {
       const result = await supabase.auth.signUp({
         email: email.value.trim(),
         password: password.value,
@@ -244,6 +302,20 @@ async function submitAuth() {
   } finally {
     authBusy.value = false;
   }
+}
+
+function changeAuthMode(mode: AuthMode) {
+  authMode.value = mode;
+  errorMessage.value = "";
+  successMessage.value = "";
+}
+
+function moveSelectedMonth(amount: number) {
+  selectedMonth.value = new Date(
+    selectedMonth.value.getFullYear(),
+    selectedMonth.value.getMonth() + amount,
+    1,
+  );
 }
 
 async function resendConfirmation() {
@@ -397,7 +469,7 @@ async function saveTask() {
       successMessage.value = "Your task is up to date.";
     } else {
       await home.createTask(input);
-      successMessage.value = "A little more in sync.";
+      successMessage.value = "Task added to your household.";
     }
     showTaskEditor.value = false;
   });
@@ -534,6 +606,24 @@ function formatDue(value: string | null) {
   }).format(new Date(value));
 }
 
+function dashboardDueLabel(task: Task) {
+  if (!task.due_at) return "No due date";
+  const due = new Date(task.due_at);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (due < today) return "Overdue";
+  if (due < tomorrow) return "Due today";
+  return formatDue(task.due_at);
+}
+
+function markFeedEntryRead(entry: HouseholdFeedEntry) {
+  const notification = entry.notification;
+  if (!notification || notification.read_at || !home.connected.value) return;
+  void runAction(() => home.markNotificationRead(notification.id));
+}
+
 function priorityLabel(priority: TaskPriority) {
   return priority[0].toUpperCase() + priority.slice(1);
 }
@@ -557,7 +647,8 @@ onMounted(async () => {
     const sessionResult = await supabase.auth.getSession();
     if (sessionResult.error) showError(sessionResult.error);
     home.setUser(sessionResult.data.session?.user ?? null);
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") authMode.value = "recovery";
       home.setUser(session?.user ?? null);
     });
     authSubscription = data.subscription;
@@ -588,16 +679,16 @@ onUnmounted(() => {
         <span class="art-heart">♥</span>
         <span class="art-sparkle">✦</span>
       </div>
-      <p class="eyebrow">A little more in sync</p>
+      <p class="eyebrow">Your household, in sync</p>
       <h1>Make room for<br /><em>the good stuff.</em></h1>
       <p class="setup-copy">
         Your shared home deserves a home of its own. Connect Supabase to bring
-        your tasks, lists and little wins together.
+        your tasks, lists and household updates together.
       </p>
       <div class="setup-callout">
         <AlertCircle :size="18" />
         <div>
-          <strong>One small setup step</strong>
+          <strong>Supabase setup required</strong>
           <span
             >Add your Supabase project URL and anon key to
             <code>.env.local</code>, then apply the migration.</span
@@ -610,7 +701,10 @@ onUnmounted(() => {
     </div>
   </main>
 
-  <main v-else-if="!home.user.value" class="auth-screen">
+  <main
+    v-else-if="!home.user.value || authMode === 'recovery'"
+    class="auth-screen"
+  >
     <div class="auth-aside">
       <a class="brand brand-light" href="/">
         <span class="brand-mark"><House :size="20" /></span>
@@ -620,7 +714,7 @@ onUnmounted(() => {
         <div class="auth-orbit"><Heart :size="31" fill="currentColor" /></div>
         <p class="eyebrow">Made for your two</p>
         <h1>Life feels lighter<br />when it’s <em>shared.</em></h1>
-        <p>Little plans. Big dreams. One lovely home, all in sync.</p>
+        <p>Shared plans. One home, all in sync.</p>
       </div>
       <div class="auth-aside-footer">
         <span>Two people, one home</span
@@ -634,16 +728,36 @@ onUnmounted(() => {
           <span>KwaDyani<small>Our Home, In Sync.</small></span>
         </div>
         <p class="eyebrow">
-          {{ authMode === "login" ? "Welcome back" : "A home for your home" }}
+          {{
+            authMode === "login"
+              ? "Welcome back"
+              : authMode === "signup"
+                ? "A home for your home"
+                : authMode === "forgot"
+                  ? "Account recovery"
+                  : "Choose a new password"
+          }}
         </p>
         <h2>
-          {{ authMode === "login" ? "Come on in." : "Let’s get you settled." }}
+          {{
+            authMode === "login"
+              ? "Come on in."
+              : authMode === "signup"
+                ? "Let’s get you settled."
+                : authMode === "forgot"
+                  ? "Reset your password."
+                  : "Set a new password."
+          }}
         </h2>
         <p class="auth-subtitle">
           {{
             authMode === "login"
               ? "Your home is right where you left it."
-              : "Create your account, then invite your favourite person."
+              : authMode === "signup"
+                ? "Create your account, then invite your partner."
+                : authMode === "forgot"
+                  ? "Enter your email and we’ll send a secure reset link."
+                  : "Choose a new password for your KwaDyani account."
           }}
         </p>
         <div v-if="errorMessage" class="inline-alert error-alert">
@@ -662,7 +776,7 @@ onUnmounted(() => {
               required
             />
           </label>
-          <label class="field">
+          <label v-if="authMode !== 'recovery'" class="field">
             <span>Email address</span>
             <input
               v-model="email"
@@ -672,17 +786,52 @@ onUnmounted(() => {
               required
             />
           </label>
-          <label class="field">
+          <label
+            v-if="authMode === 'login' || authMode === 'signup'"
+            class="field"
+          >
             <span>Password</span>
             <input
               v-model="password"
-              autocomplete="current-password"
+              :autocomplete="
+                authMode === 'signup' ? 'new-password' : 'current-password'
+              "
               type="password"
               minlength="8"
               placeholder="At least 8 characters"
               required
             />
           </label>
+          <label v-if="authMode === 'recovery'" class="field">
+            <span>New password</span>
+            <input
+              v-model="newPassword"
+              autocomplete="new-password"
+              type="password"
+              minlength="8"
+              placeholder="At least 8 characters"
+              required
+            />
+          </label>
+          <label v-if="authMode === 'recovery'" class="field">
+            <span>Confirm new password</span>
+            <input
+              v-model="confirmPassword"
+              autocomplete="new-password"
+              type="password"
+              minlength="8"
+              placeholder="Enter the new password again"
+              required
+            />
+          </label>
+          <button
+            v-if="authMode === 'login'"
+            class="auth-forgot"
+            type="button"
+            @click="changeAuthMode('forgot')"
+          >
+            Forgot password?
+          </button>
           <button
             class="button button-primary button-wide"
             type="submit"
@@ -692,7 +841,11 @@ onUnmounted(() => {
             {{
               authMode === "login"
                 ? "Sign in to your home"
-                : "Create my account"
+                : authMode === "signup"
+                  ? "Create my account"
+                  : authMode === "forgot"
+                    ? "Send reset link"
+                    : "Update password"
             }}
             <ArrowRight v-if="!authBusy" :size="17" />
           </button>
@@ -710,13 +863,21 @@ onUnmounted(() => {
           {{
             authMode === "login"
               ? "New to KwaDyani?"
-              : "Already have an account?"
+              : authMode === "signup"
+                ? "Already have an account?"
+                : "Remembered your password?"
           }}
           <button
             type="button"
-            @click="authMode = authMode === 'login' ? 'signup' : 'login'"
+            @click="changeAuthMode(authMode === 'login' ? 'signup' : 'login')"
           >
-            {{ authMode === "login" ? "Create an account" : "Sign in" }}
+            {{
+              authMode === "login"
+                ? "Create an account"
+                : authMode === "signup"
+                  ? "Sign in"
+                  : "Back to sign in"
+            }}
           </button>
         </p>
         <p class="privacy-note">
@@ -724,6 +885,40 @@ onUnmounted(() => {
         </p>
       </div>
     </section>
+  </main>
+
+  <main
+    v-else-if="
+      !home.householdId.value && (home.loading.value || home.error.value)
+    "
+    class="household-check-screen"
+    aria-live="polite"
+  >
+    <div class="household-check-card">
+      <LoaderCircle
+        v-if="home.loading.value"
+        class="spin household-check-icon"
+        :size="26"
+      />
+      <AlertCircle v-else class="household-check-icon" :size="26" />
+      <h1>
+        {{
+          home.loading.value
+            ? "Checking your home…"
+            : "We couldn’t load your home."
+        }}
+      </h1>
+      <p v-if="home.loading.value">Connecting to your shared household.</p>
+      <p v-else>{{ home.error.value }}</p>
+      <button
+        v-if="!home.loading.value"
+        class="button button-soft"
+        type="button"
+        @click="home.loadHousehold()"
+      >
+        Try again
+      </button>
+    </div>
   </main>
 
   <main v-else-if="!home.householdId.value" class="onboarding-screen">
@@ -831,7 +1026,7 @@ onUnmounted(() => {
           /></span>
           <span>{{ item.label }}</span>
           <span
-            v-if="item.id === 'notifications' && home.unreadCount.value"
+            v-if="item.id === 'activity' && home.unreadCount.value"
             class="nav-count"
             >{{ home.unreadCount.value }}</span
           >
@@ -841,7 +1036,7 @@ onUnmounted(() => {
             >{{ activeTasks.length }}</span
           >
           <span
-            v-if="item.id === 'notifications' && home.unreadCount.value"
+            v-if="item.id === 'activity' && home.unreadCount.value"
             class="unread-dot"
             aria-label="Unread notifications"
           ></span>
@@ -937,8 +1132,8 @@ onUnmounted(() => {
           <button
             class="icon-button notification-button"
             type="button"
-            aria-label="Notifications"
-            @click="page = 'notifications'"
+            aria-label="Activity"
+            @click="page = 'activity'"
           >
             <Bell :size="19" />
             <span v-if="home.unreadCount.value" class="red-dot"></span>
@@ -1009,9 +1204,7 @@ onUnmounted(() => {
               <h1>
                 Welcome home, {{ firstName }} <span class="heart-emoji">♥</span>
               </h1>
-              <p>
-                A little care goes a long way. Here’s your home at a glance.
-              </p>
+              <p>Your household at a glance.</p>
             </div>
             <button
               class="button button-primary quick-add"
@@ -1047,56 +1240,226 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <section class="stats-grid" aria-label="Household summary">
-            <article class="stat-card progress-card">
-              <div class="stat-topline">
-                <span class="stat-icon stat-icon-lilac"
-                  ><CheckCheck :size="18" /></span
-                ><span class="stat-label">Home tasks</span
-                ><ArrowUpRight :size="16" class="stat-arrow" />
+          <div
+            :class="[
+              'dashboard-priorities',
+              { 'updates-first': home.unreadCount.value > 0 },
+            ]"
+          >
+            <section class="section-card dashboard-tasks-card">
+              <div class="section-heading">
+                <div>
+                  <span class="section-icon"><CheckCheck :size="17" /></span>
+                  <div>
+                    <h2>Your tasks</h2>
+                    <p>
+                      {{
+                        activeTasks.length
+                          ? `${activeTasks.length} still to do`
+                          : "Your household at a glance"
+                      }}
+                    </p>
+                  </div>
+                </div>
+                <button class="text-link" type="button" @click="page = 'tasks'">
+                  View all <ArrowRight :size="14" />
+                </button>
               </div>
-              <div class="stat-number">
-                {{ taskStats.completion }}<small>%</small>
+              <div v-if="dashboardTasks.length" class="dashboard-task-list">
+                <article
+                  v-for="task in dashboardTasks"
+                  :key="task.id"
+                  class="dashboard-task-row"
+                >
+                  <button
+                    class="task-check"
+                    type="button"
+                    :disabled="!home.connected.value"
+                    :aria-label="`Complete ${task.title}`"
+                    @click="changeTaskStatus(task, 'done')"
+                  >
+                    <Circle :size="19" />
+                  </button>
+                  <button
+                    class="dashboard-task-copy"
+                    type="button"
+                    @click="resetTaskDraft(task)"
+                  >
+                    <strong>{{ task.title }}</strong>
+                    <small
+                      >{{ task.category }} ·
+                      {{
+                        task.status === "in_progress" ? "In progress" : "To do"
+                      }}</small
+                    >
+                  </button>
+                  <span
+                    :class="[
+                      'due-pill',
+                      { overdue: dashboardDueLabel(task) === 'Overdue' },
+                    ]"
+                    >{{ dashboardDueLabel(task) }}</span
+                  >
+                </article>
               </div>
-              <div class="progress-track">
-                <span :style="{ width: `${taskStats.completion}%` }"></span>
+              <div v-else class="dashboard-tasks-empty">
+                <span class="task-empty-check"><Check :size="16" /></span>
+                <div>
+                  <strong>You’re all caught up.</strong>
+                  <span>No open tasks right now.</span>
+                </div>
+                <button
+                  class="text-link"
+                  type="button"
+                  :disabled="!home.connected.value"
+                  @click="resetTaskDraft()"
+                >
+                  Add a task <Plus :size="14" />
+                </button>
               </div>
-              <p>
-                {{ completeCount }} of {{ home.tasks.value.length }} tasks
-                complete
-              </p>
-            </article>
-            <article class="stat-card">
-              <div class="stat-topline">
-                <span class="stat-icon stat-icon-peach"
-                  ><Clock :size="18" /></span
-                ><span class="stat-label">Due today</span>
+            </section>
+
+            <section class="stats-grid" aria-label="Household summary">
+              <button
+                class="stat-card progress-card"
+                type="button"
+                aria-label="View household tasks"
+                @click="page = 'tasks'"
+              >
+                <span class="stat-topline">
+                  <span class="stat-icon stat-icon-lilac"
+                    ><CheckCheck :size="18" /></span
+                  ><span class="stat-label">Home tasks</span
+                  ><ArrowUpRight :size="16" class="stat-arrow" />
+                </span>
+                <span class="stat-number">
+                  {{ taskStats.completion }}<small>%</small>
+                </span>
+                <span class="progress-track">
+                  <span :style="{ width: `${taskStats.completion}%` }"></span>
+                </span>
+                <span class="stat-description">
+                  {{ completeCount }} of {{ home.tasks.value.length }} tasks
+                  complete
+                </span>
+              </button>
+              <button
+                class="stat-card"
+                type="button"
+                aria-label="View household tasks"
+                @click="page = 'tasks'"
+              >
+                <span class="stat-topline">
+                  <span class="stat-icon stat-icon-peach"
+                    ><Clock :size="18" /></span
+                  ><span class="stat-label">Due today</span>
+                </span>
+                <span class="stat-number">{{ taskStats.dueToday.length }}</span>
+                <span class="stat-description">
+                  {{
+                    taskStats.overdue.length
+                      ? `${taskStats.overdue.length} overdue · view tasks`
+                      : activeTasks.length
+                        ? `${activeTasks.length} open tasks · view`
+                        : "No open tasks · view"
+                  }}
+                </span>
+              </button>
+              <button
+                class="stat-card"
+                type="button"
+                aria-label="View shopping list"
+                @click="page = 'shopping'"
+              >
+                <span class="stat-topline">
+                  <span class="stat-icon stat-icon-sage"
+                    ><ShoppingCart :size="18" /></span
+                  ><span class="stat-label">On the list</span>
+                </span>
+                <span class="stat-number">
+                  {{
+                    visibleShoppingItems.filter((item) => !item.purchased)
+                      .length
+                  }}
+                </span>
+                <span class="stat-description">
+                  {{
+                    visibleShoppingItems.some((item) => !item.purchased)
+                      ? `${currentShoppingList?.name ?? "Monthly groceries"} · ${boughtCount} picked up`
+                      : "No items · view shopping"
+                  }}
+                </span>
+              </button>
+            </section>
+          </div>
+
+          <section class="section-card month-review">
+            <div class="month-review-header">
+              <div class="month-review-title">
+                <span class="section-icon section-icon-sage"
+                  ><CalendarDays :size="19"
+                /></span>
+                <div>
+                  <p class="eyebrow">Household record</p>
+                  <h2>Household work</h2>
+                </div>
               </div>
-              <div class="stat-number">{{ taskStats.dueToday.length }}</div>
-              <p>
-                {{
-                  taskStats.overdue.length
-                    ? `${taskStats.overdue.length} overdue · let’s tackle those`
-                    : "Nothing urgent on the list"
-                }}
-              </p>
-            </article>
-            <article class="stat-card">
-              <div class="stat-topline">
-                <span class="stat-icon stat-icon-sage"
-                  ><ShoppingCart :size="18" /></span
-                ><span class="stat-label">On the list</span>
+              <div class="month-controls" aria-label="Choose a month">
+                <button
+                  type="button"
+                  aria-label="Previous month"
+                  @click="moveSelectedMonth(-1)"
+                >
+                  <ChevronLeft :size="18" />
+                </button>
+                <span aria-live="polite">{{ selectedMonthLabel }}</span>
+                <button
+                  type="button"
+                  aria-label="Next month"
+                  :disabled="isCurrentMonth"
+                  @click="moveSelectedMonth(1)"
+                >
+                  <ChevronRight :size="18" />
+                </button>
               </div>
-              <div class="stat-number">
-                {{
-                  visibleShoppingItems.filter((item) => !item.purchased).length
-                }}
+            </div>
+            <div class="month-review-summary">
+              <div class="month-metric month-completed">
+                <strong>{{ monthlySummary.completed.length }}</strong>
+                <span>tasks completed</span>
               </div>
-              <p>
-                {{ currentShoppingList?.name ?? "Monthly groceries" }} ·
-                {{ boughtCount }} picked up
-              </p>
-            </article>
+              <div class="month-metric">
+                <strong>{{ monthlySummary.createdCount }}</strong>
+                <span>tasks added</span>
+              </div>
+              <div class="month-completed-list">
+                <p class="month-list-title">
+                  Completed in {{ selectedMonthLabel }}
+                </p>
+                <div
+                  v-if="!monthlySummary.completed.length"
+                  class="month-empty"
+                >
+                  No tasks completed during this month.
+                </div>
+                <button
+                  v-for="task in monthlySummary.completed"
+                  :key="task.id"
+                  class="month-task-row"
+                  type="button"
+                  @click="resetTaskDraft(task)"
+                >
+                  <span class="month-task-check"><Check :size="15" /></span>
+                  <span class="month-task-copy">
+                    <strong>{{ task.title }}</strong>
+                    <small>{{ task.category }}</small>
+                  </span>
+                  <time :datetime="task.completed_at ?? undefined">{{
+                    task.completed_at ? formatDue(task.completed_at) : ""
+                  }}</time>
+                </button>
+              </div>
+            </div>
           </section>
 
           <div class="dashboard-columns">
@@ -1106,7 +1469,7 @@ onUnmounted(() => {
                   <span class="section-icon"><CalendarDays :size="17" /></span>
                   <div>
                     <h2>On your plate</h2>
-                    <p>What needs a little love</p>
+                    <p>Tasks due today or overdue</p>
                   </div>
                 </div>
                 <button class="text-link" type="button" @click="page = 'tasks'">
@@ -1181,8 +1544,8 @@ onUnmounted(() => {
                     ><Activity :size="17"
                   /></span>
                   <div>
-                    <h2>Little wins</h2>
-                    <p>Recent moments around home</p>
+                    <h2>Recent activity</h2>
+                    <p>Tasks, shopping and updates</p>
                   </div>
                 </div>
                 <button
@@ -1200,31 +1563,35 @@ onUnmounted(() => {
               >
                 <span class="empty-flower">✦</span
                 ><strong>Your story starts here</strong
-                ><small>New tasks and shared wins will show up here.</small>
+                ><small>New household activity will show up here.</small>
               </div>
               <div v-else class="activity-list">
                 <article
-                  v-for="event in activityFeed.slice(0, 4)"
-                  :key="event.id"
+                  v-for="entry in activityFeed.slice(0, 4)"
+                  :key="entry.id"
                   class="activity-row"
                 >
                   <span
                     :class="[
                       'activity-avatar',
-                      event.actor_id === home.user.value?.id
+                      entry.actorId === home.user.value?.id
                         ? 'avatar-you'
                         : 'avatar-partner',
                     ]"
                     >{{
-                      actorName(event.actor_id).slice(0, 1).toUpperCase()
+                      (entry.actorId ? actorName(entry.actorId) : "KwaDyani")
+                        .slice(0, 1)
+                        .toUpperCase()
                     }}</span
                   >
                   <p>
                     <strong>{{
-                      actorName(event.actor_id).split(" ")[0]
+                      entry.actorId
+                        ? actorName(entry.actorId).split(" ")[0]
+                        : "KwaDyani"
                     }}</strong>
-                    {{ event.summary
-                    }}<small>{{ formatRelative(event.created_at) }}</small>
+                    {{ entry.summary
+                    }}<small>{{ formatRelative(entry.createdAt) }}</small>
                   </p>
                 </article>
               </div>
@@ -1268,7 +1635,7 @@ onUnmounted(() => {
         <template v-else-if="page === 'tasks'">
           <div class="page-heading">
             <div>
-              <p class="eyebrow">The little things add up</p>
+              <p class="eyebrow">Your shared responsibilities</p>
               <h1>Household tasks</h1>
               <p>One shared list, lots of room to breathe.</p>
             </div>
@@ -1333,7 +1700,7 @@ onUnmounted(() => {
               {{
                 home.tasks.value.length
                   ? "Nothing matches that search"
-                  : "Start with one small thing"
+                  : "No household tasks yet"
               }}
             </h2>
             <p>
@@ -1521,9 +1888,9 @@ onUnmounted(() => {
         <template v-else-if="page === 'shopping'">
           <div class="page-heading">
             <div>
-              <p class="eyebrow">A little list goes a long way</p>
+              <p class="eyebrow">Shared household shopping</p>
               <h1>Shopping together</h1>
-              <p>All the little things, in one easy place.</p>
+              <p>Groceries and household purchases in one shared place.</p>
             </div>
             <button
               class="button button-soft"
@@ -1803,8 +2170,7 @@ onUnmounted(() => {
               <span><ShoppingBasket :size="24" /></span>
               <h3>Your list is ready when you are.</h3>
               <p>
-                Add the little things as you think of them. Your person will see
-                them too.
+                Add items as you think of them. Your partner will see them too.
               </p>
             </div>
             <footer class="shopping-panel-footer">
@@ -1819,81 +2185,23 @@ onUnmounted(() => {
           <section class="shopping-tip">
             <span>✦</span>
             <p>
-              <strong>Little tip</strong> Tap the circle as you shop. Picked-up
-              items stay here for your shared history.
+              <strong>Shopping tip</strong> Tap the circle as you shop.
+              Purchased items stay here for your shared history.
             </p>
-          </section>
-        </template>
-
-        <template v-else-if="page === 'activity'">
-          <div class="page-heading">
-            <div>
-              <p class="eyebrow">Every little thing counts</p>
-              <h1>Home in motion</h1>
-              <p>A shared story of what’s getting done.</p>
-            </div>
-          </div>
-          <section class="section-card full-activity-card">
-            <div class="activity-date-label">
-              <span class="activity-line"></span><span>RECENTLY</span
-              ><span class="activity-line"></span>
-            </div>
-            <div
-              v-if="!home.activity.value.length"
-              class="empty-card inside-empty"
-            >
-              <span class="empty-big-icon"><Activity :size="25" /></span>
-              <h2>Your story starts here</h2>
-              <p>
-                When either of you adds a task or picks something up, it’ll show
-                here.
-              </p>
-            </div>
-            <article
-              v-for="event in home.activity.value"
-              :key="event.id"
-              class="full-activity-row"
-            >
-              <span
-                :class="[
-                  'activity-avatar',
-                  event.actor_id === home.user.value?.id
-                    ? 'avatar-you'
-                    : 'avatar-partner',
-                ]"
-                >{{ actorName(event.actor_id).slice(0, 1).toUpperCase() }}</span
-              >
-              <div>
-                <p>
-                  <strong>{{ actorName(event.actor_id) }}</strong>
-                  {{ event.summary }}
-                </p>
-                <small>{{ formatRelative(event.created_at) }}</small>
-              </div>
-              <span class="activity-event-icon"
-                ><Check
-                  v-if="event.kind.includes('completed')"
-                  :size="15" /><ShoppingBasket
-                  v-else-if="event.kind.includes('shopping')"
-                  :size="15" /><MessageCircle
-                  v-else-if="event.kind.includes('comment')"
-                  :size="15" /><Sparkles v-else :size="15"
-              /></span>
-            </article>
           </section>
         </template>
 
         <template v-else>
           <div class="page-heading">
             <div>
-              <p class="eyebrow">A little nudge from home</p>
+              <p class="eyebrow">Your shared home</p>
               <h1>
-                Your updates<span
+                Activity<span
                   v-if="home.unreadCount.value"
                   class="unread-heading-dot"
                 ></span>
               </h1>
-              <p>Stay in the loop with what’s happening around home.</p>
+              <p>Household activity and updates for you.</p>
             </div>
             <button
               v-if="home.unreadCount.value"
@@ -1904,59 +2212,78 @@ onUnmounted(() => {
               <CheckCheck :size="16" /> Mark all read
             </button>
           </div>
-          <section class="section-card notifications-card">
-            <div
-              v-if="!home.notifications.value.length"
-              class="empty-card inside-empty"
-            >
-              <span class="empty-big-icon"><Bell :size="24" /></span>
+          <section class="section-card full-activity-card">
+            <div class="activity-date-label">
+              <span class="activity-line"></span><span>NEW & RECENT</span
+              ><span class="activity-line"></span>
+            </div>
+            <div v-if="!householdFeed.length" class="empty-card inside-empty">
+              <span class="empty-big-icon"><Activity :size="25" /></span>
               <h2>All quiet at home</h2>
               <p>
-                When there’s something new to share, you’ll find it right here.
+                New household activity and personal updates will appear here.
               </p>
             </div>
             <article
-              v-for="notification in home.notifications.value"
-              :key="notification.id"
-              :class="['notification-row', { unread: !notification.read_at }]"
-              @click="
-                !notification.read_at &&
-                home.connected.value &&
-                runAction(() => home.markNotificationRead(notification.id))
-              "
+              v-for="entry in householdFeed"
+              :key="entry.id"
+              :class="[
+                'full-activity-row',
+                {
+                  'feed-row-unread':
+                    entry.notification && !entry.notification.read_at,
+                },
+              ]"
             >
               <span
                 :class="[
-                  'notification-icon',
-                  notification.kind.includes('shopping')
-                    ? 'icon-sage'
-                    : notification.kind.includes('completed')
-                      ? 'icon-peach'
-                      : 'icon-lilac',
+                  'activity-avatar',
+                  entry.actorId === home.user.value?.id
+                    ? 'avatar-you'
+                    : 'avatar-partner',
                 ]"
-                ><ShoppingBasket
-                  v-if="notification.kind.includes('shopping')"
-                  :size="18" /><CheckCheck
-                  v-else-if="notification.kind.includes('completed')"
-                  :size="18" /><Bell v-else :size="18"
-              /></span>
-              <div class="notification-copy">
-                <strong>{{ notification.title }}</strong>
-                <p>{{ notification.body }}</p>
-                <small
-                  >{{
-                    notification.actor_id
-                      ? actorName(notification.actor_id)
-                      : "KwaDyani"
-                  }}
-                  · {{ formatRelative(notification.created_at) }}</small
-                >
+                >{{
+                  (entry.actorId ? actorName(entry.actorId) : "KwaDyani")
+                    .slice(0, 1)
+                    .toUpperCase()
+                }}</span
+              >
+              <div>
+                <p>
+                  <strong>{{
+                    entry.actorId ? actorName(entry.actorId) : "KwaDyani"
+                  }}</strong>
+                  {{ entry.summary }}
+                </p>
+                <p v-if="entry.detail" class="feed-detail">
+                  {{ entry.detail }}
+                </p>
+                <small>{{ formatRelative(entry.createdAt) }}</small>
               </div>
+              <button
+                v-if="entry.notification && !entry.notification.read_at"
+                class="feed-mark-read"
+                type="button"
+                aria-label="Mark update as read"
+                :disabled="!home.connected.value"
+                @click="markFeedEntryRead(entry)"
+              >
+                <Check :size="15" />
+              </button>
               <span
-                v-if="!notification.read_at"
+                v-if="entry.notification && !entry.notification.read_at"
                 class="notification-unread-dot"
                 aria-label="Unread"
               ></span>
+              <span class="activity-event-icon"
+                ><Check
+                  v-if="entry.kind.includes('completed')"
+                  :size="15" /><ShoppingBasket
+                  v-else-if="entry.kind.includes('shopping')"
+                  :size="15" /><MessageCircle
+                  v-else-if="entry.kind.includes('comment')"
+                  :size="15" /><Sparkles v-else :size="15"
+              /></span>
             </article>
           </section>
         </template>
@@ -1972,10 +2299,8 @@ onUnmounted(() => {
         >
           <span class="mobile-nav-icon"
             ><component :is="item.icon" :size="20" /></span
-          ><span>{{
-            item.id === "notifications" ? "Updates" : item.label
-          }}</span
-          ><i v-if="item.id === 'notifications' && home.unreadCount.value"></i>
+          ><span>{{ item.label }}</span
+          ><i v-if="item.id === 'activity' && home.unreadCount.value"></i>
         </button>
       </nav>
     </section>
@@ -2113,7 +2438,7 @@ onUnmounted(() => {
             <p class="eyebrow">
               {{ editingTask ? "Tend to a task" : "One thing at a time" }}
             </p>
-            <h2>{{ editingTask ? "A little update" : "Add to the list" }}</h2>
+            <h2>{{ editingTask ? "Update task" : "Add household task" }}</h2>
           </div>
           <button
             class="icon-button"
@@ -2130,7 +2455,7 @@ onUnmounted(() => {
             ><input
               v-model="taskDraft.title"
               maxlength="160"
-              placeholder="A little thing around home…"
+              placeholder="What needs to get done?"
               required
               autofocus
           /></label>
@@ -2255,7 +2580,7 @@ onUnmounted(() => {
               </article>
             </div>
             <p v-else class="no-comments">
-              No notes yet. Leave a little context for each other.
+              No notes yet. Add context to coordinate with each other.
             </p>
             <div class="comment-form">
               <input
@@ -2309,7 +2634,7 @@ onUnmounted(() => {
       </section>
     </div>
     <div v-if="needRefresh" class="update-banner">
-      <span>A fresh little update is ready.</span
+      <span>A new app update is ready.</span
       ><button type="button" @click="updateServiceWorker()">Refresh app</button
       ><button type="button" aria-label="Dismiss" @click="needRefresh = false">
         <X :size="15" />

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { getDashboardTaskStats } from "../../src/domain/dashboard";
+import {
+  getDashboardPriorityTasks,
+  getDashboardTaskStats,
+  getMonthlyTaskSummary,
+} from "../../src/domain/dashboard";
 import type { Task } from "../../src/lib/database.types";
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -57,6 +61,67 @@ describe("dashboard task summary", () => {
       upcoming: [],
       completed: [],
       completion: 0,
+    });
+  });
+
+  it("puts due and urgent open tasks first and omits completed tasks", () => {
+    const result = getDashboardPriorityTasks(
+      [
+        task({ id: "later", due_at: "2026-01-20T12:00:00.000Z" }),
+        task({ id: "urgent", priority: "urgent" }),
+        task({ id: "due-soon", due_at: "2026-01-13T12:00:00.000Z" }),
+        task({
+          id: "done",
+          status: "done",
+          due_at: "2026-01-01T12:00:00.000Z",
+        }),
+      ],
+      3,
+    );
+
+    expect(result.map((item) => item.id)).toEqual([
+      "due-soon",
+      "later",
+      "urgent",
+    ]);
+  });
+
+  describe("monthly household summary", () => {
+    it("counts tasks created and completed in the selected month", () => {
+      const result = getMonthlyTaskSummary(
+        [
+          task({
+            id: "completed",
+            status: "done",
+            created_at: "2026-02-02T12:00:00.000Z",
+            completed_at: "2026-02-19T12:00:00.000Z",
+          }),
+          task({
+            id: "still-active",
+            status: "todo",
+            created_at: "2026-02-10T12:00:00.000Z",
+          }),
+          task({
+            id: "completed-next-month",
+            status: "done",
+            created_at: "2026-02-01T12:00:00.000Z",
+            completed_at: "2026-03-01T00:00:00.000Z",
+          }),
+          task({
+            id: "created-earlier",
+            status: "done",
+            created_at: "2026-01-31T20:00:00.000Z",
+            completed_at: "2026-02-01T00:00:00.000Z",
+          }),
+        ],
+        new Date(2026, 1, 1),
+      );
+
+      expect(result.completed.map((item) => item.id)).toEqual([
+        "completed",
+        "created-earlier",
+      ]);
+      expect(result.createdCount).toBe(3);
     });
   });
 });
