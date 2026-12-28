@@ -49,8 +49,9 @@ does not silently switch to demo data.
    key in Vite environment variables.
 2. In **Authentication → URL Configuration**, allow the local redirect URLs
    `http://localhost:5173/**`, `http://localhost:5175/**`, and
-   `http://127.0.0.1:5175/**` (or the port Vite selects). Add the production
-   Vercel URL after deployment. Decide whether email confirmation is required
+   `http://127.0.0.1:5175/**` (or the port Vite selects). For the deployed
+   project, set the Site URL to `https://kwadyani.vercel.app` and allow that
+   origin and its `/**` paths. Decide whether email confirmation is required
    in **Authentication → Providers → Email**.
 3. Apply all migrations from the repository root. The CLI is preferred because
    it applies and records migrations in one step:
@@ -95,18 +96,21 @@ required.
 
 ## Vercel deployment
 
-1. Import the GitHub repository into Vercel as a **Vite** project.
-2. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to the Vercel project
-   settings for Preview and Production. These are public client credentials;
-   access control is enforced by Supabase RLS.
-3. Use `npm run build` for the build command and `dist` as the output directory.
-   The included [`vercel.json`](./vercel.json) supplies the SPA rewrite and
-   basic response headers.
-4. Add the Vercel production URL to Supabase Auth’s allowed redirect URLs, then
-   deploy. Verify sign-up, household creation, an invitation accepted by a
-   second account, and a task update in both browsers before sharing the URL.
+KwaDyani is live at **[https://kwadyani.vercel.app](https://kwadyani.vercel.app)**.
+The production URL was verified to return the app’s sign-in screen. The Vercel
+project uses the `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`
+environment variables for Preview and Production, `npm run build`, and `dist`
+as its output directory. The included [`vercel.json`](./vercel.json) supplies
+the SPA rewrite and basic response headers.
 
-No live deployment is configured or verified from this repository.
+The current production deployment was made with the Vercel CLI. To enable
+automatic deployments from GitHub, connect `Dyani101/KwaDyani` in the Vercel
+project’s **Settings → Git** and set `main` as the production branch. Until
+that connection is enabled, deploy updates from the repository root with:
+
+```sh
+npx vercel deploy --prod
+```
 
 ## Offline and notifications
 
@@ -133,5 +137,6 @@ The configured Supabase project has migrations `202612280001` and
 tasks were exercised in a rollback-only transaction; persistent household and
 task counts remain zero until the account owner creates their home. Account
 sign-in, partner acceptance and two-account Realtime behavior still require
-testing with the household's accounts. No live deployment is configured or
-verified.
+testing with the household's accounts. The production sign-in screen is live at
+[https://kwadyani.vercel.app](https://kwadyani.vercel.app); account and
+two-partner synchronization still need end-to-end testing.
