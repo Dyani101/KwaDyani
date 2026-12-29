@@ -17,6 +17,10 @@ or shopping data in `localStorage`.
   list exactly once.
 - Task board and list views, search and category/priority filters, assignment,
   reminders, recurrence, tags, comments, task completion history and deletion.
+- Shared and creator-only private tasks, protected by database Row Level
+  Security across task reads, comments, activity, notifications and reminders.
+- Six lightweight task-completion celebrations, including a special final-task
+  moment, with reduced-motion support and an account-level opt-out.
 - Monthly grocery and general shopping lists with quantities, prices, assignment
   and a persistent purchased-items history.
 - A unified Activity timeline for household actions and personal updates,
@@ -75,6 +79,7 @@ does not silently switch to demo data.
    ```sh
    npx supabase migration repair --status applied 202612280001
    npx supabase migration repair --status applied 202612280002
+   npx supabase migration repair --status applied 202612290001
    ```
 
 4. Add `.env.local`:
@@ -93,8 +98,10 @@ does not silently switch to demo data.
 The migrations create the auth profile trigger, seeded categories and household
 data, membership limit, indexes, activity and notification triggers,
 invitation/completion/reminder RPCs and RLS policies. The follow-up migration
-fixes household task seeding validation. No frontend service-role secret is
-required.
+fixes household task seeding validation. Migration `202612290001` adds private
+task visibility, creator-only task/comment access, private-safe activity and
+reminder handling, and the per-account celebration preference. Existing tasks
+remain shared. No frontend service-role secret is required.
 
 ## Vercel deployment
 
@@ -133,6 +140,12 @@ npm run lint
 npm run build
 ```
 
+The SQL-level private-task/RLS integration tests are in
+[`supabase/tests/private_tasks.test.sql`](./supabase/tests/private_tasks.test.sql)
+and can be run against a local Supabase stack with `npx supabase test db`.
+Vitest covers celebration selection, reduced motion, confirmation gating and
+duplicate completion prevention.
+
 The configured Supabase project has migrations `202612280001` and
 `202612280002` applied. Its schema was verified to contain 11 public tables,
 27 RLS policies and six Realtime tables. Household creation and all six seeded
@@ -142,3 +155,5 @@ sign-in, partner acceptance and two-account Realtime behavior still require
 testing with the household's accounts. The production sign-in screen is live at
 [https://kwadyani.vercel.app](https://kwadyani.vercel.app); account and
 two-partner synchronization still need end-to-end testing.
+Apply migration `202612290001` before using private tasks or the celebration
+preference in the configured production project.

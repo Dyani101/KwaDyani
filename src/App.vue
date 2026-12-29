@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   Activity,
   AlertCircle,
@@ -22,6 +22,7 @@ import {
   HousePlus,
   KeyRound,
   LayoutGrid,
+  LockKeyhole,
   List,
   LoaderCircle,
   LogOut,
@@ -45,15 +46,19 @@ import {
   getMonthlyTaskSummary,
 } from "./domain/dashboard";
 import { getHouseholdFeed, type HouseholdFeedEntry } from "./domain/activity";
+import { completeTaskOnce } from "./domain/task-completion";
 import type {
   Recurrence,
   ShoppingItem,
   Task,
   TaskPriority,
   TaskStatus,
+  TaskVisibility,
 } from "./lib/database.types";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { useHousehold } from "./composables/useHousehold";
+import { useTaskCelebration } from "./composables/useTaskCelebration";
+import CelebrationOverlay from "./components/CelebrationOverlay.vue";
 
 type Page = "home" | "tasks" | "shopping" | "activity";
 type TaskView = "board" | "list";
@@ -84,6 +89,7 @@ const successMessage = ref("");
 const searchQuery = ref("");
 const selectedCategory = ref("All categories");
 const selectedPriority = ref("All priorities");
+const selectedVisibility = ref<"all" | TaskVisibility>("all");
 const shoppingKind = ref<"monthly_groceries" | "general">("monthly_groceries");
 const selectedMonthlyListId = ref("");
 const selectedGeneralListId = ref("");
@@ -92,6 +98,10 @@ const itemQuantity = ref("1");
 const itemPrice = ref("");
 const showTaskEditor = ref(false);
 const editingTask = ref<Task | null>(null);
+const taskCelebration = useTaskCelebration();
+const completionInFlight = new Set<string>();
+const completionPulseId = ref("");
+let completionPulseTimer: number | undefined;
 const taskCommentsText = ref("");
 const taskDraft = reactive({
   title: "",
@@ -105,6 +115,7 @@ const taskDraft = reactive({
   tagsText: "",
   recurrence: "none" as Recurrence,
   recurrenceInterval: 1,
+  visibility: "shared" as TaskVisibility,
 });
 
 const { needRefresh, updateServiceWorker } = useRegisterSW();
@@ -176,7 +187,12 @@ const filteredTasks = computed(() => {
     const matchesPriority =
       selectedPriority.value === "All priorities" ||
       task.priority === selectedPriority.value;
-    return matchesQuery && matchesCategory && matchesPriority;
+    const matchesVisibility =
+      selectedVisibility.value === "all" ||
+      task.visibility === selectedVisibility.value;
+    return (
+      matchesQuery && matchesCategory && matchesPriority && matchesVisibility
+    );
   });
 });
 const currentShoppingList = computed(() => {
@@ -415,7 +431,11 @@ function resetTaskDraft(task?: Task) {
     task?.category ?? home.categories.value[0]?.name ?? "Other";
   taskDraft.status = task?.status ?? "todo";
   taskDraft.priority = task?.priority ?? "normal";
-  taskDraft.assigned_to = [...(task?.assigned_to ?? [])];
+  taskDraft.visibility = task?.visibility ?? "shared";
+  taskDraft.assigned_to =
+    taskDraft.visibility === "private" && home.user.value
+      ? [home.user.value.id]
+      : [...(task?.assigned_to ?? [])];
   taskDraft.dueDate = task?.due_at
     ? new Date(task.due_at).toISOString().slice(0, 10)
     : "";
@@ -430,6 +450,36 @@ function resetTaskDraft(task?: Task) {
   if (task) void runAction(() => home.loadComments(task.id));
 }
 
+watch(
+  () => taskDraft.visibility,
+  (visibility) => {
+    if (visibility === "private") {
+      taskDraft.assigned_to = home.user.value ? [home.user.value.id] : [];
+    }
+  },
+);
+
+async function completeTaskWithCelebration(
+  task: Task,
+  complete: () => Promise<boolean>,
+  visibility = task.visibility,
+) {
+  const isLastOpenTask =
+    home.tasks.value.filter((item) => item.status !== "done").length === 1;
+
+  await completeTaskOnce(task.id, completionInFlight, complete, () => {
+    if (!home.celebrationsEnabled.value) return;
+    taskCelebration.celebrate(visibility === "private", isLastOpenTask);
+    completionPulseId.value = task.id;
+    if (completionPulseTimer !== undefined)
+      window.clearTimeout(completionPulseTimer);
+    completionPulseTimer = window.setTimeout(() => {
+      completionPulseId.value = "";
+      completionPulseTimer = undefined;
+    }, 700);
+  });
+}
+
 async function saveTask() {
   if (!taskDraft.title.trim()) {
     errorMessage.value = "Give your task a name first.";
@@ -442,7 +492,10 @@ async function saveTask() {
       category: taskDraft.category,
       status: taskDraft.status,
       priority: taskDraft.priority,
-      assigned_to: [...taskDraft.assigned_to],
+      assigned_to:
+        taskDraft.visibility === "private" && home.user.value
+          ? [home.user.value.id]
+          : [...taskDraft.assigned_to],
       due_at: taskDraft.dueDate
         ? new Date(`${taskDraft.dueDate}T12:00:00`).toISOString()
         : null,
@@ -455,16 +508,22 @@ async function saveTask() {
         .filter(Boolean),
       recurrence: taskDraft.recurrence,
       recurrence_interval: taskDraft.recurrenceInterval,
+      visibility: taskDraft.visibility,
     };
     if (editingTask.value) {
-      if (input.status === "done" && editingTask.value.status !== "done") {
-        await home.updateTask(editingTask.value.id, {
+      const task = editingTask.value;
+      if (input.status === "done" && task.status !== "done") {
+        await home.updateTask(task.id, {
           ...input,
-          status: editingTask.value.status,
+          status: task.status,
         });
-        await home.completeTask(editingTask.value);
+        await completeTaskWithCelebration(
+          { ...task, ...input, status: task.status },
+          () => home.completeTask(task),
+          input.visibility,
+        );
       } else {
-        await home.updateTask(editingTask.value.id, input);
+        await home.updateTask(task.id, input);
       }
       successMessage.value = "Your task is up to date.";
     } else {
@@ -477,14 +536,25 @@ async function saveTask() {
 
 async function changeTaskStatus(task: Task, status: TaskStatus) {
   await runAction(async () => {
-    if (status === "done") await home.completeTask(task);
-    else await home.updateTask(task.id, { status });
+    if (status === "done") {
+      await completeTaskWithCelebration(task, () => home.completeTask(task));
+    } else {
+      await home.updateTask(task.id, { status });
+    }
   });
 }
 
 function deleteTask(task: Task) {
   if (!window.confirm(`Delete “${task.title}”? This can't be undone.`)) return;
   void runAction(() => home.deleteTask(task.id));
+}
+
+function changeCelebrationSetting(event: Event) {
+  const input = event.currentTarget;
+  if (!(input instanceof HTMLInputElement)) return;
+  const nextValue = input.checked;
+  input.checked = home.celebrationsEnabled.value;
+  void runAction(() => home.setCelebrationsEnabled(nextValue));
 }
 
 async function postComment() {
@@ -663,6 +733,8 @@ onUnmounted(() => {
   authSubscription?.unsubscribe();
   if (onlineHandler) window.removeEventListener("online", onlineHandler);
   if (offlineHandler) window.removeEventListener("offline", offlineHandler);
+  if (completionPulseTimer !== undefined)
+    window.clearTimeout(completionPulseTimer);
 });
 </script>
 
@@ -1273,8 +1345,11 @@ onUnmounted(() => {
                 >
                   <button
                     class="task-check"
+                    :class="{ 'task-check-pop': completionPulseId === task.id }"
                     type="button"
-                    :disabled="!home.connected.value"
+                    :disabled="
+                      !home.connected.value || completionInFlight.has(task.id)
+                    "
                     :aria-label="`Complete ${task.title}`"
                     @click="changeTaskStatus(task, 'done')"
                   >
@@ -1285,7 +1360,14 @@ onUnmounted(() => {
                     type="button"
                     @click="resetTaskDraft(task)"
                   >
-                    <strong>{{ task.title }}</strong>
+                    <strong
+                      >{{ task.title }}
+                      <LockKeyhole
+                        v-if="task.visibility === 'private'"
+                        class="task-inline-lock"
+                        :size="12"
+                        aria-label="Private task"
+                    /></strong>
                     <small
                       >{{ task.category }} ·
                       {{
@@ -1445,14 +1527,22 @@ onUnmounted(() => {
                 <button
                   v-for="task in monthlySummary.completed"
                   :key="task.id"
-                  class="month-task-row"
+                  :class="[
+                    'month-task-row',
+                    { 'month-task-row-private': task.visibility === 'private' },
+                  ]"
                   type="button"
                   @click="resetTaskDraft(task)"
                 >
                   <span class="month-task-check"><Check :size="15" /></span>
                   <span class="month-task-copy">
                     <strong>{{ task.title }}</strong>
-                    <small>{{ task.category }}</small>
+                    <small>
+                      <LockKeyhole
+                        v-if="task.visibility === 'private'"
+                        :size="11"
+                      />{{ task.category }}
+                    </small>
                   </span>
                   <time :datetime="task.completed_at ?? undefined">{{
                     task.completed_at ? formatDue(task.completed_at) : ""
@@ -1495,8 +1585,11 @@ onUnmounted(() => {
                 >
                   <button
                     class="task-check"
+                    :class="{ 'task-check-pop': completionPulseId === task.id }"
                     type="button"
-                    :disabled="!home.connected.value"
+                    :disabled="
+                      !home.connected.value || completionInFlight.has(task.id)
+                    "
                     :aria-label="`Complete ${task.title}`"
                     @click="changeTaskStatus(task, 'done')"
                   >
@@ -1507,7 +1600,14 @@ onUnmounted(() => {
                     type="button"
                     @click="resetTaskDraft(task)"
                   >
-                    <strong>{{ task.title }}</strong><small
+                    <strong
+                      >{{ task.title }}
+                      <LockKeyhole
+                        v-if="task.visibility === 'private'"
+                        class="task-inline-lock"
+                        :size="12"
+                        aria-label="Private task" /></strong
+                    ><small
                       >{{ task.category }} ·
                       {{
                         task.assigned_to.length
@@ -1635,9 +1735,9 @@ onUnmounted(() => {
         <template v-else-if="page === 'tasks'">
           <div class="page-heading">
             <div>
-              <p class="eyebrow">Your shared responsibilities</p>
+              <p class="eyebrow">Your household tasks</p>
               <h1>Household tasks</h1>
-              <p>One shared list, lots of room to breathe.</p>
+              <p>Shared responsibilities and room for private plans.</p>
             </div>
             <button
               class="button button-primary"
@@ -1673,6 +1773,14 @@ onUnmounted(() => {
                 <option>normal</option>
                 <option>high</option>
                 <option>urgent</option>
+              </select>
+              <select
+                v-model="selectedVisibility"
+                aria-label="Filter by task visibility"
+              >
+                <option value="all">All tasks</option>
+                <option value="shared">Shared</option>
+                <option value="private">Private</option>
               </select>
             </div>
             <div class="view-toggle" role="group" aria-label="Task view">
@@ -1749,15 +1857,30 @@ onUnmounted(() => {
                     (item) => item.status === column.id,
                   )"
                   :key="task.id"
-                  class="task-card"
+                  :class="[
+                    'task-card',
+                    {
+                      'task-card-private': task.visibility === 'private',
+                      'task-card-complete': completionPulseId === task.id,
+                    },
+                  ]"
                 >
                   <div class="task-card-top">
-                    <span
-                      :class="[
-                        'category-pill',
-                        `tone-${categoryTone(task.category)}`,
-                      ]"
-                      >{{ task.category }}</span><button
+                    <div class="task-card-badges">
+                      <span
+                        :class="[
+                          'category-pill',
+                          `tone-${categoryTone(task.category)}`,
+                        ]"
+                        >{{ task.category }}</span
+                      >
+                      <span
+                        v-if="task.visibility === 'private'"
+                        class="private-task-pill"
+                        ><LockKeyhole :size="11" /> Private</span
+                      >
+                    </div>
+                    <button
                       class="card-menu"
                       type="button"
                       :aria-label="`Edit ${task.title}`"
@@ -1807,6 +1930,7 @@ onUnmounted(() => {
                     <select
                       :value="task.status"
                       :aria-label="`Status for ${task.title}`"
+                      :disabled="completionInFlight.has(task.id)"
                       @change="
                         changeTaskStatus(
                           task,
@@ -1837,12 +1961,23 @@ onUnmounted(() => {
             <article
               v-for="task in filteredTasks"
               :key="task.id"
-              class="list-task"
+              :class="[
+                'list-task',
+                {
+                  'list-task-private': task.visibility === 'private',
+                  'list-task-complete': completionPulseId === task.id,
+                },
+              ]"
             >
               <button
                 class="task-check"
+                :class="{ 'task-check-pop': completionPulseId === task.id }"
                 type="button"
-                :disabled="!home.connected.value || task.status === 'done'"
+                :disabled="
+                  !home.connected.value ||
+                  task.status === 'done' ||
+                  completionInFlight.has(task.id)
+                "
                 :aria-label="`Complete ${task.title}`"
                 @click="changeTaskStatus(task, 'done')"
               >
@@ -1866,6 +2001,11 @@ onUnmounted(() => {
                   `tone-${categoryTone(task.category)}`,
                 ]"
                 >{{ task.category }}</span
+              >
+              <span
+                v-if="task.visibility === 'private'"
+                class="private-task-pill"
+                ><LockKeyhole :size="11" /> Private</span
               >
               <span :class="['priority-mark', `priority-${task.priority}`]"
                 ><i></i>{{ priorityLabel(task.priority) }}</span
@@ -2411,6 +2551,24 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+          <div class="account-preferences">
+            <p class="nav-caption">YOUR EXPERIENCE</p>
+            <label class="celebration-toggle">
+              <span>
+                <Sparkles :size="15" />
+                <span>
+                  Task celebrations
+                  <small>Show a little delight when a task is done.</small>
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                :checked="home.celebrationsEnabled.value"
+                :disabled="!home.connected.value || actionBusy"
+                @change="changeCelebrationSetting"
+              />
+            </label>
+          </div>
           <button
             class="people-signout"
             type="button"
@@ -2467,6 +2625,34 @@ onUnmounted(() => {
               placeholder="Add a note to make it easier…"
             ></textarea>
           </label>
+          <div class="field">
+            <span>Who can see this?</span>
+            <select v-model="taskDraft.visibility">
+              <option value="shared">Shared with both of you</option>
+              <option
+                value="private"
+                :disabled="
+                  !!editingTask &&
+                  editingTask.created_by !== home.user.value?.id
+                "
+              >
+                Private — only me
+              </option>
+            </select>
+            <small
+              v-if="taskDraft.visibility === 'private'"
+              class="private-task-explanation"
+              ><LockKeyhole :size="14" /> Just between you and your plans. Your
+              partner won't see this task.</small
+            >
+            <small
+              v-else-if="
+                editingTask && editingTask.created_by !== home.user.value?.id
+              "
+              class="field-hint"
+              >Only the person who created a task can make it private.</small
+            >
+          </div>
           <div class="form-row">
             <label class="field"
               ><span>Category</span
@@ -2509,7 +2695,7 @@ onUnmounted(() => {
             ><span>Gentle reminder <small>OPTIONAL</small></span
             ><input v-model="taskDraft.reminderDate" type="datetime-local"
           /></label>
-          <div class="field">
+          <div v-if="taskDraft.visibility === 'shared'" class="field">
             <span>Who’s on it?</span>
             <div class="assignee-options">
               <label class="assignee-choice"
@@ -2534,6 +2720,9 @@ onUnmounted(() => {
                 >Leave both empty and either of you can pick it up.</small
               >
             </div>
+          </div>
+          <div v-else class="private-assignee-note">
+            <LockKeyhole :size="14" /> Assigned to you · only you can see it.
           </div>
           <label class="field"
             ><span>Tags <small>SEPARATE WITH COMMAS</small></span
@@ -2563,7 +2752,13 @@ onUnmounted(() => {
           </div>
           <div v-if="editingTask" class="comments-section">
             <div class="comments-heading">
-              <span><MessageCircle :size="15" /> Notes together</span
+              <span
+                ><MessageCircle :size="15" />
+                {{
+                  taskDraft.visibility === "private"
+                    ? "Private notes"
+                    : "Notes together"
+                }}</span
               ><small>{{ home.comments.value.length }}</small>
             </div>
             <div v-if="home.comments.value.length" class="comment-list">
@@ -2608,9 +2803,18 @@ onUnmounted(() => {
             >
               <Trash2 :size="15" /> Delete
             </button>
-            <span v-else class="modal-footnote"
-              ><Heart :size="13" /> Made to share</span
-            >
+            <span v-else class="modal-footnote">
+              <LockKeyhole
+                v-if="taskDraft.visibility === 'private'"
+                :size="13"
+              />
+              <Heart v-else :size="13" />
+              {{
+                taskDraft.visibility === "private"
+                  ? "Just for you"
+                  : "Made to share"
+              }}
+            </span>
             <div>
               <button
                 class="button button-quiet"
@@ -2633,6 +2837,7 @@ onUnmounted(() => {
         </form>
       </section>
     </div>
+    <CelebrationOverlay :celebration="taskCelebration.current.value" />
     <div v-if="needRefresh" class="update-banner">
       <span>A new app update is ready.</span
       ><button type="button" @click="updateServiceWorker()">Refresh app</button

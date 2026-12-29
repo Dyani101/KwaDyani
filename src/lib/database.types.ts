@@ -1,6 +1,7 @@
 export type TaskStatus = "todo" | "in_progress" | "done";
 export type TaskPriority = "low" | "normal" | "high" | "urgent";
 export type Recurrence = "none" | "daily" | "weekly" | "monthly" | "custom";
+export type TaskVisibility = "shared" | "private";
 
 type Table<Row, Insert = Partial<Row>, Update = Partial<Insert>> = {
   Row: Row;
@@ -16,6 +17,7 @@ export interface Database {
         id: string;
         display_name: string;
         avatar_url: string | null;
+        celebrations_enabled: boolean;
         created_at: string;
       }>;
       households: Table<{
@@ -50,6 +52,7 @@ export interface Database {
       tasks: Table<{
         id: string;
         household_id: string;
+        visibility: TaskVisibility;
         title: string;
         description: string;
         category: string;
@@ -135,7 +138,7 @@ export interface Database {
       };
       complete_household_task: {
         Args: { target_task_id: string };
-        Returns: undefined;
+        Returns: boolean;
       };
       dispatch_due_task_reminders: {
         Args: Record<string, never>;

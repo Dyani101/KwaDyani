@@ -12,6 +12,7 @@ import type {
   TaskComment,
   TaskPriority,
   TaskStatus,
+  TaskVisibility,
   Recurrence,
 } from "../lib/database.types";
 
@@ -43,6 +44,11 @@ export function useHousehold() {
   const partner = computed(
     () =>
       profiles.value.find((profile) => profile.id !== user.value?.id) ?? null,
+  );
+  const celebrationsEnabled = computed(
+    () =>
+      profiles.value.find((profile) => profile.id === user.value?.id)
+        ?.celebrations_enabled ?? true,
   );
 
   async function dispatchDueTaskReminders() {
@@ -217,26 +223,6 @@ export function useHousehold() {
         {
           event: "*",
           schema: "public",
-          table: "tasks",
-          filter: `household_id=eq.${id}`,
-        },
-        () => void loadHousehold(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "task_comments",
-          filter: `household_id=eq.${id}`,
-        },
-        () => void loadHousehold(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
           table: "household_memberships",
           filter: `household_id=eq.${id}`,
         },
@@ -320,6 +306,7 @@ export function useHousehold() {
     tags: string[];
     recurrence: Recurrence;
     recurrence_interval: number;
+    visibility: TaskVisibility;
   }) {
     if (!supabase || !householdId.value || !user.value)
       throw new Error("Your household is not ready.");
@@ -348,6 +335,7 @@ export function useHousehold() {
         | "tags"
         | "recurrence"
         | "recurrence_interval"
+        | "visibility"
       >
     >,
   ) {
@@ -364,6 +352,7 @@ export function useHousehold() {
     });
     if (result.error) throw result.error;
     await loadHousehold();
+    return result.data;
   }
 
   async function deleteTask(id: string) {
@@ -371,6 +360,20 @@ export function useHousehold() {
     const result = await supabase.from("tasks").delete().eq("id", id);
     if (result.error) throw result.error;
     await loadHousehold();
+  }
+
+  async function setCelebrationsEnabled(enabled: boolean) {
+    if (!supabase || !user.value) throw new Error("Your account is not ready.");
+    const result = await supabase
+      .from("profiles")
+      .update({ celebrations_enabled: enabled })
+      .eq("id", user.value.id);
+    if (result.error) throw result.error;
+    profiles.value = profiles.value.map((profile) =>
+      profile.id === user.value?.id
+        ? { ...profile, celebrations_enabled: enabled }
+        : profile,
+    );
   }
 
   async function addComment(taskId: string, body: string) {
@@ -572,6 +575,7 @@ export function useHousehold() {
     householdName,
     profiles,
     partner,
+    celebrationsEnabled,
     tasks,
     categories,
     shoppingLists,
@@ -589,6 +593,7 @@ export function useHousehold() {
     updateTask,
     completeTask,
     deleteTask,
+    setCelebrationsEnabled,
     addComment,
     loadComments,
     createCategory,
